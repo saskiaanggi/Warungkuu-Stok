@@ -1,8 +1,9 @@
-name: CI/CD WarungKu Stok (Kubernetes)
+name: CI/CD WarungKu Stok
 
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
     branches: [main]
 
@@ -48,21 +49,26 @@ jobs:
           docker compose logs
           exit 1
       - name: Uji halaman frontend
-        run: curl -fsS --retry 10 --retry-delay 3 http://localhost/ > /dev/null
+        run: curl -fsS --retry 20 --retry-delay 3 --retry-connrefused http://localhost:5000/ > /dev/null
       - name: Uji API tanpa login harus ditolak (401)
-        run: '[ "$(curl -s -o /dev/null -w "%{http_code}" http://localhost/api/barang)" = "401" ]'
+        run: '[ "$(curl -s -o /dev/null -w "%{http_code}" http://localhost:5000/api/barang)" = "401" ]'
       - name: Uji login admin lalu baca data lewat Nginx
         run: |
           curl -fsS -c cookie.txt -H 'Content-Type: application/json' \
-            -d '{"role":"admin","identifier":"admin","password":"admin123"}' http://localhost/api/login
-          curl -fsS -b cookie.txt http://localhost/api/barang
+            -d '{"role":"admin","identifier":"admin","password":"admin123"}' http://localhost:5000/api/login
+          curl -fsS -b cookie.txt http://localhost:5000/api/barang
+      - name: Tampilkan status dan log jika gagal
+        if: failure()
+        run: |
+          docker compose ps
+          docker compose logs --tail=50
       - name: Matikan container
         if: always()
         run: docker compose down -v
 
   publish:
     needs: build-test
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -78,7 +84,7 @@ jobs:
           push: true
           tags: |
             ${{ secrets.DOCKERHUB_USERNAME }}/warungku-api:latest
-            ${{ secrets.DOCKERHUB_USERNAME }}/warungku-api:${{ github.sha }}
+            ${{ secrets.DOCKERHUB_USERNAME }}/warungku-api:${{ github.ref_name }}
       - name: Push image frontend
         uses: docker/build-push-action@v6
         with:
@@ -86,23 +92,29 @@ jobs:
           push: true
           tags: |
             ${{ secrets.DOCKERHUB_USERNAME }}/warungku-frontend:latest
-            ${{ secrets.DOCKERHUB_USERNAME }}/warungku-frontend:${{ github.sha }}
+            ${{ secrets.DOCKERHUB_USERNAME }}/warungku-frontend:${{ github.ref_name }}
 
-  deploy-k8s:
+  deploy:
     needs: publish
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: self-hosted   # runner di komputer yang punya akses ke cluster Kubernetes
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    environment: production
+    env:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      TAG: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@v4
-      - name: Terapkan manifest Kubernetes
-        run: kubectl apply -k k8s
-      - name: Update image backend ke versi commit ini
-        run: kubectl set image deployment/api api=${{ secrets.DOCKERHUB_USERNAME }}/warungku-api:${{ github.sha }} -n warungku
-      - name: Update image frontend ke versi commit ini
-        run: kubectl set image deployment/frontend frontend=${{ secrets.DOCKERHUB_USERNAME }}/warungku-frontend:${{ github.sha }} -n warungku
-      - name: Tunggu rollout backend selesai
-        run: kubectl rollout status deployment/api -n warungku --timeout=180s
-      - name: Tunggu rollout frontend selesai
-        run: kubectl rollout status deployment/frontend -n warungku --timeout=180s
-      - name: Status akhir
-        run: kubectl get pods,hpa -n warungku
+      - name: Siapkan .env dari contoh
+        run: cp .env.example .env
+      - name: Tarik image dari Docker Hub dan jalankan
+        run: docker compose -f docker-compose.deploy.yml up -d
+      - name: Uji aplikasi hasil deploy
+        run: curl -fsS --retry 20 --retry-delay 3 --retry-connrefused http://localhost:5000/ > /dev/null
+      - name: Ringkasan deploy
+        run: |
+          echo "### Deploy berhasil" >> "$GITHUB_STEP_SUMMARY"
+          echo "Versi: \`${TAG}\`" >> "$GITHUB_STEP_SUMMARY"
+          docker compose -f docker-compose.deploy.yml ps >> "$GITHUB_STEP_SUMMARY"
+      - name: Matikan container
+        if: always()
+        run: docker compose -f docker-compose.deploy.yml down -v
