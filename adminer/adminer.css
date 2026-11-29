@@ -1,0 +1,5 @@
+body { background: #eef2f6; color: #14213d; font-family: system-ui, sans-serif; }
+h1, h2 { color: #0b7a75; }
+a { color: #0b7a75; }
+#menu { background: #fff; border-right: 1px solid #d9e0ea; }
+input[type=submit], button { background: #0b7a75; color: #fff; border: 0; border-radius: 6px; padding: 5px 12px; }

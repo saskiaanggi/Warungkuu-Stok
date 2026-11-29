@@ -1,0 +1,108 @@
+name: CI/CD WarungKu Stok (Kubernetes)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Lint kode Python (flake8)
+        run: pip install flake8 && flake8 backend --max-line-length=130
+      - name: Lint Dockerfile backend
+        uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: backend/Dockerfile
+          failure-threshold: error
+      - name: Lint Dockerfile frontend
+        uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: frontend/Dockerfile
+          failure-threshold: error
+
+  build-test:
+    needs: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Siapkan .env dari contoh
+        run: cp .env.example .env
+      - name: Build dan jalankan semua container
+        run: docker compose up -d --build
+      - name: Tunggu backend sehat
+        run: |
+          for i in $(seq 1 30); do
+            [ "$(docker inspect -f '{{.State.Health.Status}}' warungku_api)" = "healthy" ] && exit 0
+            sleep 5
+          done
+          docker compose logs
+          exit 1
+      - name: Uji halaman frontend
+        run: curl -fsS --retry 10 --retry-delay 3 http://localhost/ > /dev/null
+      - name: Uji API tanpa login harus ditolak (401)
+        run: '[ "$(curl -s -o /dev/null -w "%{http_code}" http://localhost/api/barang)" = "401" ]'
+      - name: Uji login admin lalu baca data lewat Nginx
+        run: |
+          curl -fsS -c cookie.txt -H 'Content-Type: application/json' \
+            -d '{"role":"admin","identifier":"admin","password":"admin123"}' http://localhost/api/login
+          curl -fsS -b cookie.txt http://localhost/api/barang
+      - name: Matikan container
+        if: always()
+        run: docker compose down -v
+
+  publish:
+    needs: build-test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Push image backend
+        uses: docker/build-push-action@v6
+        with:
+          context: ./backend
+          push: true
+          tags: |
+            ${{ secrets.DOCKERHUB_USERNAME }}/warungku-api:latest
+            ${{ secrets.DOCKERHUB_USERNAME }}/warungku-api:${{ github.sha }}
+      - name: Push image frontend
+        uses: docker/build-push-action@v6
+        with:
+          context: ./frontend
+          push: true
+          tags: |
+            ${{ secrets.DOCKERHUB_USERNAME }}/warungku-frontend:latest
+            ${{ secrets.DOCKERHUB_USERNAME }}/warungku-frontend:${{ github.sha }}
+
+  deploy-k8s:
+    needs: publish
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: self-hosted   # runner di komputer yang punya akses ke cluster Kubernetes
+    steps:
+      - uses: actions/checkout@v4
+      - name: Terapkan manifest Kubernetes
+        run: kubectl apply -k k8s
+      - name: Update image backend ke versi commit ini
+        run: kubectl set image deployment/api api=${{ secrets.DOCKERHUB_USERNAME }}/warungku-api:${{ github.sha }} -n warungku
+      - name: Update image frontend ke versi commit ini
+        run: kubectl set image deployment/frontend frontend=${{ secrets.DOCKERHUB_USERNAME }}/warungku-frontend:${{ github.sha }} -n warungku
+      - name: Tunggu rollout backend selesai
+        run: kubectl rollout status deployment/api -n warungku --timeout=180s
+      - name: Tunggu rollout frontend selesai
+        run: kubectl rollout status deployment/frontend -n warungku --timeout=180s
+      - name: Status akhir
+        run: kubectl get pods,hpa -n warungku
