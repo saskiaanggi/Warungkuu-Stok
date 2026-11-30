@@ -44,3 +44,4 @@ tr.habis{background:#fde8e6}
 tr.habis .n{color:var(--low)}
 .badge.habis{background:var(--low);color:#fff}
 .rb:disabled{opacity:.35;cursor:not-allowed}
+.sum .warn b{color:var(--warn)}

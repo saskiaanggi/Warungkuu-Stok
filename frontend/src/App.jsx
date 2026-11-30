@@ -114,7 +114,8 @@ function Dashboard({ user, onKeluar, onLogout }) {
     ['jenis barang', r.jenis ?? 0],
     ['total stok', r.total_stok ?? 0],
     ...(admin ? [['nilai stok', rp(r.nilai_stok ?? 0)]] : []),
-    ['hampir habis', r.hampir_habis ?? 0, true],
+    ['hampir habis', r.hampir_habis ?? 0, 'warn'],
+['barang habis', r.habis ?? 0, 'low'],
   ]
 
   return (

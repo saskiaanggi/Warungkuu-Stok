@@ -129,7 +129,8 @@ def daftar():
         cur.execute(
             """SELECT COUNT(*) AS jenis, COALESCE(SUM(stok), 0) AS total_stok,
                       COALESCE(SUM(stok * harga), 0) AS nilai_stok,
-                      COUNT(*) FILTER (WHERE stok <= stok_min) AS hampir_habis FROM barang"""
+                      COUNT(*) FILTER (WHERE stok > 0 AND stok <= stok_min) AS hampir_habis,
+                      COUNT(*) FILTER (WHERE stok = 0) AS habis FROM barang"""
         )
         ringkasan = cur.fetchone()
     return jsonify(items=items, ringkasan=ringkasan, kategori=KATEGORI)
