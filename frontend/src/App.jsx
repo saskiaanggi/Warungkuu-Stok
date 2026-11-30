@@ -182,13 +182,15 @@ function Dashboard({ user, onKeluar, onLogout }) {
                   <tr><td colSpan="5" className="muted">Belum ada barang yang cocok.{admin && ' Tambahkan lewat form di sebelah kiri.'}</td></tr>
                 )}
                 {data.items.map((i) => (
-                  <tr key={i.id} className={i.stok <= i.stok_min ? 'low' : ''}>
-                    <td><span className="nama">{i.nama}</span>{i.stok <= i.stok_min && <span className="badge">Hampir habis</span>}</td>
+                  <tr key={i.id} className={i.stok === 0 ? 'habis' : i.stok <= i.stok_min ? 'low' : ''}>
+                    <td><span className="nama">{i.nama}</span>{i.stok === 0
+  ? <span className="badge habis">Barang habis</span>
+  : i.stok <= i.stok_min && <span className="badge">Hampir habis</span>}</td>
                     <td>{i.kategori}</td>
                     <td className="r">{rp(i.harga)}</td>
                     <td className="r">
                       <span className="stok">
-                        <button className="rb" disabled={i.stok === 0} onClick={() => ubahStok(i.id, -1)} aria-label="Kurangi stok">−</button>
+                        <button className="rb" disabled={i.stok === 0} title={i.stok === 0 ? 'Stok sudah habis' : ''} onClick={() => ubahStok(i.id, -1)} aria-label="Kurangi stok">−</button>
                         <span className="n">{i.stok}</span>
                         <button className="rb" onClick={() => ubahStok(i.id, 1)} aria-label="Tambah stok">+</button>
                       </span>
