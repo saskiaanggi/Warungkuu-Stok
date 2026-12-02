@@ -19,7 +19,9 @@ jobs:
         with:
           python-version: '3.12'
       - name: Lint kode Python (flake8)
-        run: pip install flake8 && flake8 backend --max-line-length=130
+        run: |
+          pip install flake8
+          flake8 backend --max-line-length=130 --exclude=backend/venv,backend/.venv,venv,.venv
       - name: Lint Dockerfile backend
         uses: hadolint/hadolint-action@v3.1.0
         with:
