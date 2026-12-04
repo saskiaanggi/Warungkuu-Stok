@@ -1,4 +1,7 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import './fitur.css'
+
+const VERSI = 'v1.1'
 
 const rp = (n) => 'Rp ' + Number(n).toLocaleString('id-ID')
 
@@ -66,6 +69,7 @@ function Login({ onLogin }) {
 }
 
 const KOSONG = { nama: '', kategori: '', harga: '', stok: '', stok_min: 5 }
+const ANGKA = ['harga', 'stok']
 
 function Dashboard({ user, onKeluar, onLogout }) {
   const [data, setData] = useState({ items: [], ringkasan: {}, kategori: [] })
@@ -74,6 +78,9 @@ function Dashboard({ user, onKeluar, onLogout }) {
   const [kf, setKf] = useState('')
   const [form, setForm] = useState(KOSONG)
   const [editId, setEditId] = useState(null)
+  const [tab, setTab] = useState('stok')
+  const [semua, setSemua] = useState([])
+  const [sort, setSort] = useState({ key: null, dir: 1 })
   const admin = user.role === 'admin'
 
   const muat = useCallback(async () => {
@@ -86,6 +93,12 @@ function Dashboard({ user, onKeluar, onLogout }) {
   }, [q, kf, onKeluar])
 
   useEffect(() => { muat() }, [muat])
+
+  // Daftar belanja memakai semua barang (tanpa filter pencarian)
+  useEffect(() => {
+    if (tab !== 'belanja') return
+    api('/barang?q=&kategori=').then((d) => setSemua(d.items || [])).catch(() => {})
+  }, [tab, data])
 
   const jalankan = async (fn) => {
     try { await fn(); await muat() } catch (e) { alert(e.message) }
@@ -109,13 +122,53 @@ function Dashboard({ user, onKeluar, onLogout }) {
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
+  // Urutkan kolom dengan klik pada judul kolom
+  const urut = (key) => setSort((s) => ({ key, dir: s.key === key ? -s.dir : 1 }))
+  const panah = (k) => (sort.key === k ? (sort.dir === 1 ? ' ▲' : ' ▼') : '')
+  const items = useMemo(() => {
+    if (!sort.key) return data.items
+    return [...data.items].sort((a, b) => {
+      const x = a[sort.key]
+      const y = b[sort.key]
+      const c = ANGKA.includes(sort.key)
+        ? Number(x) - Number(y)
+        : String(x).localeCompare(String(y), 'id')
+      return c * sort.dir
+    })
+  }, [data.items, sort])
+
+  // Daftar belanja: barang yang stoknya sudah di batas minimum atau kurang
+  const butuh = useMemo(
+    () => semua.filter((i) => Number(i.stok) <= Number(i.stok_min)).sort((a, b) => Number(a.stok) - Number(b.stok)),
+    [semua],
+  )
+  const saran = (i) => Math.max(Number(i.stok_min) * 2 - Number(i.stok), 1)
+
+  const unduhCsv = () => {
+    const esc = (v) => {
+      let s = String(v)
+      if (/^[=+\-@]/.test(s)) s = "'" + s
+      return '"' + s.replace(/"/g, '""') + '"'
+    }
+    const baris = [
+      ['Barang', 'Kategori', 'Stok', 'Batas minimum', 'Saran beli'],
+      ...butuh.map((i) => [i.nama, i.kategori, i.stok, i.stok_min, saran(i)]),
+    ]
+    const csv = '\uFEFF' + baris.map((b) => b.map(esc).join(',')).join('\r\n')
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }))
+    a.download = 'daftar-belanja.csv'
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000)
+  }
+
   const r = data.ringkasan
   const ringkas = [
     ['jenis barang', r.jenis ?? 0],
     ['total stok', r.total_stok ?? 0],
     ...(admin ? [['nilai stok', rp(r.nilai_stok ?? 0)]] : []),
     ['hampir habis', r.hampir_habis ?? 0, 'warn'],
-['barang habis', r.habis ?? 0, 'low'],
+    ['barang habis', r.habis ?? 0, 'low'],
   ]
 
   return (
@@ -135,6 +188,43 @@ function Dashboard({ user, onKeluar, onLogout }) {
         ))}
       </div>
 
+      <div className="tabs">
+        <button type="button" className={'btn-out' + (tab === 'stok' ? ' aktif' : '')} onClick={() => setTab('stok')}>Daftar Stok</button>
+        <button type="button" className={'btn-out' + (tab === 'belanja' ? ' aktif' : '')} onClick={() => setTab('belanja')}>Daftar Belanja</button>
+      </div>
+
+      {tab === 'belanja' ? (
+        <section className="card">
+          <div className="belanja-head">
+            <div>
+              <h3>Daftar Belanja</h3>
+              <p className="muted">Barang yang stoknya sudah di batas minimum atau kurang. Saran beli mengisi stok sampai dua kali batas minimum.</p>
+            </div>
+            <button type="button" className="btn-out" onClick={unduhCsv} disabled={butuh.length === 0}>Unduh CSV</button>
+          </div>
+          <div className="tbl">
+            <table>
+              <thead>
+                <tr><th>Barang</th><th>Kategori</th><th className="r">Stok</th><th className="r">Batas</th><th className="r">Saran beli</th></tr>
+              </thead>
+              <tbody>
+                {butuh.length === 0 && (
+                  <tr><td colSpan="5" className="muted">Semua stok masih aman. Belum ada yang perlu dibeli.</td></tr>
+                )}
+                {butuh.map((i) => (
+                  <tr key={i.id} className={Number(i.stok) === 0 ? 'habis' : 'low'}>
+                    <td><span className="nama">{i.nama}</span></td>
+                    <td>{i.kategori}</td>
+                    <td className="r">{i.stok}</td>
+                    <td className="r">{i.stok_min}</td>
+                    <td className="r"><b>{saran(i)}</b></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ) : (
       <div className={'cols' + (admin ? ' admin' : '')}>
         {admin && (
           <form className="card" onSubmit={simpan}>
@@ -176,13 +266,19 @@ function Dashboard({ user, onKeluar, onLogout }) {
           <div className="tbl">
             <table>
               <thead>
-                <tr><th>Barang</th><th>Kategori</th><th className="r">Harga</th><th className="r">Stok</th>{admin && <th>Aksi</th>}</tr>
+                <tr>
+                  <th className="sortable" onClick={() => urut('nama')}>Barang{panah('nama')}</th>
+                  <th className="sortable" onClick={() => urut('kategori')}>Kategori{panah('kategori')}</th>
+                  <th className="r sortable" onClick={() => urut('harga')}>Harga{panah('harga')}</th>
+                  <th className="r sortable" onClick={() => urut('stok')}>Stok{panah('stok')}</th>
+                  {admin && <th>Aksi</th>}
+                </tr>
               </thead>
               <tbody>
-                {data.items.length === 0 && (
+                {items.length === 0 && (
                   <tr><td colSpan="5" className="muted">Belum ada barang yang cocok.{admin && ' Tambahkan lewat form di sebelah kiri.'}</td></tr>
                 )}
-                {data.items.map((i) => (
+                {items.map((i) => (
                   <tr key={i.id} className={i.stok === 0 ? 'habis' : i.stok <= i.stok_min ? 'low' : ''}>
                     <td><span className="nama">{i.nama}</span>{i.stok === 0
   ? <span className="badge habis">Barang habis</span>
@@ -209,6 +305,7 @@ function Dashboard({ user, onKeluar, onLogout }) {
           </div>
         </div>
       </div>
+      )}
     </>
   )
 }
@@ -225,7 +322,7 @@ export default function App() {
       <div className="awning" />
       <main>
         {user ? <Dashboard user={user} onKeluar={keluar} onLogout={logout} /> : <Login onLogin={setUser} />}
-        <p className="foot">WarungKu Stok · Tugas Container (React, Flask, PostgreSQL, Docker)</p>
+        <p className="foot">WarungKu Stok · UAS (React, Flask, PostgreSQL, OpenShift) · {VERSI}</p>
       </main>
     </>
   )
