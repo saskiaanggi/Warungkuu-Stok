@@ -1,0 +1,69 @@
+name: Deploy to OpenShift
+
+# Berjalan otomatis SETELAH workflow CI selesai dengan status sukses.
+# Nilai di bawah harus sama persis dengan baris `name:` paling atas di ci-cd.yml
+on:
+  workflow_run:
+    workflows: ["CI/CD WarungKu Stok"]
+    types: [completed]
+    branches: [main]
+
+concurrency:
+  group: deploy-openshift
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    # hanya deploy kalau lint dan build-test (CI) lolos
+    if: ${{ github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-latest
+    env:
+      NS: ${{ secrets.OPENSHIFT_NAMESPACE }}
+    steps:
+      - name: Install oc CLI
+        run: |
+          curl -fsSL https://mirror.openshift.com/pub/openshift-v4/clients/ocp/stable/openshift-client-linux.tar.gz \
+            | sudo tar -xz -C /usr/local/bin oc
+          oc version --client
+
+      - name: Login ke OpenShift
+        run: |
+          oc login --token="${{ secrets.OPENSHIFT_TOKEN }}" --server="${{ secrets.OPENSHIFT_SERVER }}"
+          oc project "$NS"
+
+      - name: Build backend di OpenShift (dari GitHub)
+        run: oc start-build api --follow --wait
+
+      - name: Build frontend di OpenShift (dari GitHub)
+        run: oc start-build frontend --follow --wait
+
+      - name: Tunggu rolling update selesai
+        run: |
+          # image trigger pada Deployment memulai rollout setelah build selesai
+          sleep 20
+          oc rollout status deployment/api --timeout=300s
+          oc rollout status deployment/frontend --timeout=300s
+
+      - name: Smoke test lewat Route
+        run: |
+          HOST=$(oc get route frontend -o jsonpath='{.spec.host}')
+          echo "URL: https://$HOST"
+          for i in $(seq 1 12); do
+            if curl -fsS "https://$HOST/api/health"; then
+              echo; echo "Health check OK"; exit 0
+            fi
+            echo "Menunggu aplikasi siap ($i/12)..."; sleep 10
+          done
+          echo "Health check gagal"; exit 1
+
+      - name: Ringkasan
+        if: always()
+        run: |
+          {
+            echo "### Deploy ke OpenShift"
+            echo "- Commit: \`${{ github.event.workflow_run.head_sha }}\`"
+            echo "- Namespace: \`$NS\`"
+            echo '```'
+            oc get pods -l 'tier in (api,frontend)' 2>/dev/null || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
