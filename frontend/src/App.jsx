@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import './fitur.css'
+import './style.css'
 
 const VERSI = 'v1.1'
 
