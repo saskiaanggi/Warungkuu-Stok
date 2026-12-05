@@ -1,0 +1,172 @@
+oc apply -f - <<'EOF'
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: monitoring-exporter-code
+  namespace: saskiaanggi-dev
+data:
+  exporter.py: |
+    import json
+    import os
+    import re
+    import ssl
+    import urllib.request
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    NS = "saskiaanggi-dev"
+    TOKEN_FILE = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+    CA_FILE = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
+    HOST = os.environ["KUBERNETES_SERVICE_HOST"]
+    PORT = os.environ.get("KUBERNETES_SERVICE_PORT_HTTPS", "443")
+    BASE = f"https://{HOST}:{PORT}"
+    SSL = ssl.create_default_context(cafile=CA_FILE)
+
+    def api(path):
+        with open(TOKEN_FILE) as f:
+            token = f.read().strip()
+        req = urllib.request.Request(
+            BASE + path,
+            headers={"Authorization": "Bearer " + token}
+        )
+        with urllib.request.urlopen(req, context=SSL, timeout=10) as response:
+            return json.loads(response.read())
+
+    def quantity(value, cpu=False):
+        value = str(value)
+        units = {
+            "n": 1e-9, "u": 1e-6, "m": 1e-3,
+            "Ki": 1024, "Mi": 1024**2, "Gi": 1024**3,
+            "Ti": 1024**4, "K": 1000, "M": 1000**2,
+            "G": 1000**3, "T": 1000**4
+        }
+        for suffix in sorted(units, key=len, reverse=True):
+            if value.endswith(suffix):
+                return float(value[:-len(suffix)]) * units[suffix]
+        return float(value)
+
+    def label(value):
+        return str(value).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+
+    def metric(name, labels, value):
+        tags = ",".join(f'{k}="{label(v)}"' for k, v in labels.items())
+        return f"{name}{{{tags}}} {value}"
+
+    def collect():
+        lines = []
+
+        pods = api(f"/apis/metrics.k8s.io/v1beta1/namespaces/{NS}/pods")
+        for pod in pods.get("items", []):
+            pod_name = pod["metadata"]["name"]
+            for container in pod.get("containers", []):
+                name = container["name"]
+                usage = container.get("usage", {})
+                if "cpu" in usage:
+                    lines.append(metric("k8s_pod_container_cpu_cores",
+                        {"namespace": NS, "pod": pod_name, "container": name},
+                        quantity(usage["cpu"])))
+                if "memory" in usage:
+                    lines.append(metric("k8s_pod_container_memory_bytes",
+                        {"namespace": NS, "pod": pod_name, "container": name},
+                        quantity(usage["memory"])))
+
+        deployments = api(f"/apis/apps/v1/namespaces/{NS}/deployments")
+        for dep in deployments.get("items", []):
+            name = dep["metadata"]["name"]
+            spec = dep.get("spec", {})
+            status = dep.get("status", {})
+            for key, value in [
+                ("desired", spec.get("replicas", 0)),
+                ("available", status.get("availableReplicas", 0)),
+                ("ready", status.get("readyReplicas", 0))
+            ]:
+                lines.append(metric("k8s_deployment_replicas",
+                    {"namespace": NS, "deployment": name, "type": key}, value))
+
+        hpas = api(f"/apis/autoscaling/v2/namespaces/{NS}/horizontalpodautoscalers")
+        for hpa in hpas.get("items", []):
+            name = hpa["metadata"]["name"]
+            spec = hpa.get("spec", {})
+            status = hpa.get("status", {})
+            for key, value in [
+                ("current", status.get("currentReplicas", 0)),
+                ("desired", status.get("desiredReplicas", 0)),
+                ("min", spec.get("minReplicas", 1)),
+                ("max", spec.get("maxReplicas", 1))
+            ]:
+                lines.append(metric("k8s_hpa_replicas",
+                    {"namespace": NS, "hpa": name, "type": key}, value))
+
+        return "\n".join(lines) + "\n"
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path != "/metrics":
+                self.send_error(404)
+                return
+            try:
+                body = collect().encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; version=0.0.4")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            except Exception as error:
+                print("Exporter error:", error, flush=True)
+                self.send_error(500, str(error))
+
+        def log_message(self, *args):
+            pass
+
+    HTTPServer(("0.0.0.0", 8080), Handler).serve_forever()
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: monitoring-exporter
+  namespace: saskiaanggi-dev
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: monitoring-exporter
+  template:
+    metadata:
+      labels:
+        app: monitoring-exporter
+    spec:
+      serviceAccountName: monitoring-reader
+      containers:
+        - name: exporter
+          image: python:3.12-slim
+          command: ["python", "/app/exporter.py"]
+          ports:
+            - containerPort: 8080
+              name: metrics
+          volumeMounts:
+            - name: exporter-code
+              mountPath: /app
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+      volumes:
+        - name: exporter-code
+          configMap:
+            name: monitoring-exporter-code
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: monitoring-exporter
+  namespace: saskiaanggi-dev
+spec:
+  selector:
+    app: monitoring-exporter
+  ports:
+    - name: metrics
+      port: 8080
+      targetPort: 8080
+EOF
