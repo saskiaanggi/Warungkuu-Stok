@@ -1,4 +1,3 @@
-oc apply -f - <<'EOF'
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -169,4 +168,3 @@ spec:
     - name: metrics
       port: 8080
       targetPort: 8080
-EOF
