@@ -14,6 +14,7 @@ spec:
       labels:
         app: monitoring-exporter
     spec:
+      serviceAccountName: monitoring-reader
       containers:
         - name: exporter
           image: python:3.12-slim
@@ -22,28 +23,148 @@ spec:
             - -u
             - -c
             - |
+              import json
+              import os
+              import ssl
+              import urllib.request
               from http.server import BaseHTTPRequestHandler, HTTPServer
 
-              METRICS = '''
-              # HELP warungku_exporter_up Exporter status
-              # TYPE warungku_exporter_up gauge
-              warungku_exporter_up 1
-              '''
+              NS = "saskiaanggi-dev"
+              HOST = "https://kubernetes.default.svc"
+              TOKEN_FILE = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+              CA_FILE = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
+
+              def quantity(value):
+                  value = str(value)
+                  units = {
+                      "n": 0.000000001,
+                      "u": 0.000001,
+                      "m": 0.001
+                  }
+                  for unit, factor in units.items():
+                      if value.endswith(unit):
+                          return float(value[:-1]) * factor
+                  return float(value)
+
+              def escape(value):
+                  return str(value).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+
+              def api(path):
+                  with open(TOKEN_FILE) as f:
+                      token = f.read().strip()
+                  req = urllib.request.Request(
+                      HOST + path,
+                      headers={"Authorization": "Bearer " + token}
+                  )
+                  context = ssl.create_default_context(cafile=CA_FILE)
+                  with urllib.request.urlopen(req, context=context, timeout=10) as response:
+                      return json.loads(response.read())
+
+              def metric(name, labels, value):
+                  label_text = ",".join(
+                      k + '="' + escape(v) + '"'
+                      for k, v in labels.items()
+                  )
+                  return name + "{" + label_text + "} " + str(value)
+
+              def collect():
+                  output = []
+
+                  try:
+                      pods = api(
+                          "/apis/metrics.k8s.io/v1beta1/namespaces/"
+                          + NS + "/pods"
+                      )
+                      for pod in pods.get("items", []):
+                          for container in pod.get("containers", []):
+                              cpu = quantity(container.get("usage", {}).get("cpu", "0"))
+                              output.append(metric(
+                                  "k8s_pod_container_cpu_cores",
+                                  {
+                                      "namespace": NS,
+                                      "pod": pod["metadata"]["name"],
+                                      "container": container["name"]
+                                  },
+                                  cpu
+                              ))
+                  except Exception as e:
+                      print("CPU metrics error:", e, flush=True)
+
+                  try:
+                      deployments = api(
+                          "/apis/apps/v1/namespaces/" + NS + "/deployments"
+                      )
+                      for dep in deployments.get("items", []):
+                          name = dep["metadata"]["name"]
+                          spec = dep.get("spec", {})
+                          status = dep.get("status", {})
+                          labels = {"namespace": NS, "deployment": name}
+
+                          output.append(metric(
+                              "k8s_deployment_replicas",
+                              {**labels, "type": "desired"},
+                              spec.get("replicas", 0)
+                          ))
+                          output.append(metric(
+                              "k8s_deployment_replicas",
+                              {**labels, "type": "ready"},
+                              status.get("readyReplicas", 0) or 0
+                          ))
+                  except Exception as e:
+                      print("Deployment metrics error:", e, flush=True)
+
+                  try:
+                      hpas = api(
+                          "/apis/autoscaling/v1/namespaces/"
+                          + NS + "/horizontalpodautoscalers"
+                      )
+                      for hpa in hpas.get("items", []):
+                          name = hpa["metadata"]["name"]
+                          status = hpa.get("status", {})
+                          labels = {"namespace": NS, "hpa": name}
+
+                          output.append(metric(
+                              "k8s_hpa_replicas",
+                              {**labels, "type": "current"},
+                              status.get("currentReplicas", 0)
+                          ))
+                          output.append(metric(
+                              "k8s_hpa_replicas",
+                              {**labels, "type": "desired"},
+                              status.get("desiredReplicas", 0)
+                          ))
+                  except Exception as e:
+                      print("HPA metrics error:", e, flush=True)
+
+                  return "\n".join(output) + "\n"
 
               class Handler(BaseHTTPRequestHandler):
                   def do_GET(self):
-                      if self.path == '/metrics':
-                          data = METRICS.encode()
-                          self.send_response(200)
-                          self.send_header('Content-Type', 'text/plain; version=0.0.4')
-                          self.send_header('Content-Length', str(len(data)))
-                          self.end_headers()
-                          self.wfile.write(data)
-                      else:
+                      if self.path != "/metrics":
                           self.send_response(404)
                           self.end_headers()
+                          return
 
-              HTTPServer(('0.0.0.0', 8080), Handler).serve_forever()
+                      try:
+                          data = collect().encode()
+                          self.send_response(200)
+                          self.send_header(
+                              "Content-Type",
+                              "text/plain; version=0.0.4"
+                          )
+                          self.send_header("Content-Length", str(len(data)))
+                          self.end_headers()
+                          self.wfile.write(data)
+                      except Exception as e:
+                          print("Collection error:", e, flush=True)
+                          self.send_error(500)
+
+                  def log_message(self, *args):
+                      pass
+
+              print("WarungKuu exporter listening on port 8080", flush=True)
+              HTTPServer(("0.0.0.0", 8080), Handler).serve_forever()
+
           ports:
             - name: metrics
               containerPort: 8080
@@ -51,10 +172,10 @@ spec:
           resources:
             requests:
               cpu: 25m
-              memory: 32Mi
-            limits:
-              cpu: 100m
               memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
 ---
 apiVersion: v1
 kind: Service
@@ -68,4 +189,3 @@ spec:
     - name: metrics
       port: 8080
       targetPort: 8080
-      protocol: TCP
