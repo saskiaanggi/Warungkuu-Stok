@@ -1,0 +1,75 @@
+
+name: Deploy to OpenShift
+
+on:
+  workflow_run:
+    workflows: ["CI/CD WarungKu Stok"]
+    types: [completed]
+    branches: [main]
+
+concurrency:
+  group: deploy-openshift
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: ${{ github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-latest
+
+    env:
+      NS: ${{ secrets.OPENSHIFT_NAMESPACE }}
+      OPENSHIFT_SERVER: ${{ secrets.OPENSHIFT_SERVER }}
+      OPENSHIFT_TOKEN: ${{ secrets.OPENSHIFT_TOKEN }}
+
+    steps:
+      - name: Install OpenShift CLI
+        run: |
+          curl -fsSL https://mirror.openshift.com/pub/openshift-v4/clients/ocp/stable/openshift-client-linux.tar.gz \
+            | sudo tar -xz -C /usr/local/bin oc
+          oc version --client
+
+      - name: Login ke OpenShift
+        run: |
+          oc login --token="$OPENSHIFT_TOKEN" --server="$OPENSHIFT_SERVER"
+          oc project "$NS"
+
+      - name: Build backend di OpenShift
+        run: oc start-build api --follow --wait
+
+      - name: Build frontend di OpenShift
+        run: oc start-build frontend --follow --wait
+
+      - name: Tunggu deployment selesai
+        run: |
+          oc rollout status deployment/api --timeout=300s
+          oc rollout status deployment/frontend --timeout=300s
+
+      - name: Smoke test aplikasi
+        run: |
+          HOST=$(oc get route frontend -o jsonpath='{.spec.host}')
+          echo "URL: https://$HOST"
+
+          for i in $(seq 1 12); do
+            if curl -fsS "https://$HOST/api/health"; then
+              echo
+              echo "Health check berhasil"
+              exit 0
+            fi
+            echo "Menunggu aplikasi siap ($i/12)..."
+            sleep 10
+          done
+
+          echo "Health check gagal"
+          exit 1
+
+      - name: Ringkasan deployment
+        if: always()
+        run: |
+          {
+            echo "### Deploy ke OpenShift"
+            echo "- Commit: \`${{ github.event.workflow_run.head_sha }}\`"
+            echo "- Namespace: \`$NS\`"
+            echo '```'
+            oc get pods 2>/dev/null || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
