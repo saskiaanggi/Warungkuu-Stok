@@ -96,9 +96,10 @@ function Dashboard({ user, onKeluar, onLogout }) {
 
   // Daftar belanja memakai semua barang (tanpa filter pencarian)
   useEffect(() => {
-    if (tab !== 'belanja') return
+    // Daftar Belanja hanya dimuat untuk admin.
+    if (!admin || tab !== 'belanja') return
     api('/barang?q=&kategori=').then((d) => setSemua(d.items || [])).catch(() => {})
-  }, [tab, data])
+  }, [admin, tab, data])
 
   const jalankan = async (fn) => {
     try { await fn(); await muat() } catch (e) { alert(e.message) }
@@ -190,10 +191,12 @@ function Dashboard({ user, onKeluar, onLogout }) {
 
       <div className="tabs">
         <button type="button" className={'btn-out' + (tab === 'stok' ? ' aktif' : '')} onClick={() => setTab('stok')}>Daftar Stok</button>
-        <button type="button" className={'btn-out' + (tab === 'belanja' ? ' aktif' : '')} onClick={() => setTab('belanja')}>Daftar Belanja</button>
+        {admin && (
+          <button type="button" className={'btn-out' + (tab === 'belanja' ? ' aktif' : '')} onClick={() => setTab('belanja')}>Daftar Belanja</button>
+        )}
       </div>
 
-      {tab === 'belanja' ? (
+      {admin && tab === 'belanja' ? (
         <section className="card">
           <div className="belanja-head">
             <div>
