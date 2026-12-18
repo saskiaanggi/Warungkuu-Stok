@@ -1,0 +1,71 @@
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: monitoring-exporter
+  namespace: saskiaanggi-dev
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: monitoring-exporter
+  template:
+    metadata:
+      labels:
+        app: monitoring-exporter
+    spec:
+      containers:
+        - name: exporter
+          image: python:3.12-slim
+          command:
+            - python
+            - -u
+            - -c
+            - |
+              from http.server import BaseHTTPRequestHandler, HTTPServer
+
+              METRICS = '''
+              # HELP warungku_exporter_up Exporter status
+              # TYPE warungku_exporter_up gauge
+              warungku_exporter_up 1
+              '''
+
+              class Handler(BaseHTTPRequestHandler):
+                  def do_GET(self):
+                      if self.path == '/metrics':
+                          data = METRICS.encode()
+                          self.send_response(200)
+                          self.send_header('Content-Type', 'text/plain; version=0.0.4')
+                          self.send_header('Content-Length', str(len(data)))
+                          self.end_headers()
+                          self.wfile.write(data)
+                      else:
+                          self.send_response(404)
+                          self.end_headers()
+
+              HTTPServer(('0.0.0.0', 8080), Handler).serve_forever()
+          ports:
+            - name: metrics
+              containerPort: 8080
+              protocol: TCP
+          resources:
+            requests:
+              cpu: 25m
+              memory: 32Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: monitoring-exporter
+  namespace: saskiaanggi-dev
+spec:
+  selector:
+    app: monitoring-exporter
+  ports:
+    - name: metrics
+      port: 8080
+      targetPort: 8080
+      protocol: TCP
